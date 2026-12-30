@@ -1,0 +1,15 @@
+.login-card {min-width:0;max-width:100%;overflow-wrap:anywhere}
+.login-card #totpQr {width:min(224px,100%);height:auto;aspect-ratio:1;margin:16px auto;background:#fff;padding:6px}
+.login-card details {text-align:left;font-size:13px;margin:16px 0;color:var(--muted)}
+.login-card summary {cursor:pointer;color:var(--ink);font-weight:600}
+#approvalSql,#totpSecret {display:block;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:12px;border:1px solid var(--line);font-size:12px;user-select:all;color:var(--ink)}
+#totpCode {text-align:center;font-size:22px;letter-spacing:.25em;font-variant-numeric:tabular-nums}
+.login-card h2 {font:600 24px var(--serif)}
+.login-card button:disabled,.history-pages button:disabled {opacity:.55;cursor:default}
+.admin-sidebar {flex-wrap:wrap}
+#auditList article,.history-pages {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 0}
+#auditList article {border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#auditList h3 {margin:4px 0;font-size:16px}
+#auditList small,#auditList span {display:block;color:var(--muted);font-size:12px}
+#auditList strong {display:block;margin-bottom:4px;font-variant-numeric:tabular-nums}
+@media(max-width:600px){.login-card h1{font-size:34px}.admin-sidebar{gap:4px}.admin-sidebar button,.admin-sidebar a{padding:9px}}

@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { requireAdmin } from "../_shared/admin.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -10,13 +11,12 @@ const esc = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, char => 
 serve(async req => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
-    const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
-    if (!token) throw new Error("Brak autoryzacji");
+    if (!await requireAdmin(req)) {
+      return new Response(JSON.stringify({ error: "Wymagane ponowne logowanie z kodem 2FA." }), {
+        status: 403, headers: { ...cors, "Content-Type": "application/json" },
+      });
+    }
     const service = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-    const { data: userData, error: userError } = await service.auth.getUser(token);
-    if (userError || !userData.user) throw new Error("Sesja administratora wygasła");
-    const { data: admin } = await service.from("admin_users").select("id").eq("id", userData.user.id).maybeSingle();
-    if (!admin) throw new Error("Brak uprawnień administratora");
 
     const { orderId, reason } = await req.json();
     if (!orderId) throw new Error("Brak identyfikatora zamówienia");

@@ -48,13 +48,15 @@ create table if not exists public.admin_users (
 );
 alter table public.admin_users enable row level security;
 
-create or replace function public.is_admin()
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$ select exists(select 1 from public.admin_users where id = auth.uid()) $$;
+-- Przy nowej instalacji dostęp administratora otwiera dopiero admin-security.sql.
+-- Ponowne uruchomienie schematu nie może zastąpić kontroli MFA.
+do $$
+begin
+  if to_regprocedure('public.is_admin()') is null then
+    create function public.is_admin() returns boolean language sql stable
+      set search_path = '' as 'select false';
+  end if;
+end $$;
 grant execute on function public.is_admin() to anon, authenticated;
 
 drop policy if exists "Admins can manage reviews" on public.reviews;

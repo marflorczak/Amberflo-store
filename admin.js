@@ -59,29 +59,42 @@ function setupFulfilmentEditors(){
   });
 }
 
-function authHeaders(json=true){const headers={apikey:config.supabaseAnonKey,Authorization:`Bearer ${state.session?.access_token||config.supabaseAnonKey}`};if(json)headers['Content-Type']='application/json';return headers;}
+function authHeaders(json=true){
+  if(!state.session?.access_token)throw new Error('Zaloguj się ponownie.');
+  const headers={apikey:config.supabaseAnonKey,Authorization:'Bearer '+state.session.access_token};
+  if(json)headers['Content-Type']='application/json';
+  return headers;
+}
 async function fetchWithTimeout(url,options={},timeout=15000){
   const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeout);
   try{return await fetch(url,{...options,signal:controller.signal})}
   catch(error){if(error.name==='AbortError')throw new Error('Serwer nie odpowiedział w ciągu 15 sekund. Odśwież stronę i spróbuj ponownie.');throw error}
   finally{clearTimeout(timer)}
 }
-async function api(path,options={}){const response=await fetchWithTimeout(`${config.supabaseUrl}${path}`,{...options,headers:{...authHeaders(options.json!==false),...(options.headers||{})}});if(!response.ok){let message=`Błąd ${response.status}`;try{const body=await response.json();message=body.message||body.error_description||body.error||message}catch{}throw new Error(message)}if(response.status===204||response.headers.get('content-length')==='0')return null;const text=await response.text();return text?JSON.parse(text):null;}
+async function api(path,options={}){
+  const token=state.session?.access_token;
+  const headers={...authHeaders(options.json!==false),...options.headers};
+  const write=options.method && !path.includes('/rpc/') && options.method!=='GET';
+  if(write)headers.Prefer='return=representation';
+  const response=await fetchWithTimeout(config.supabaseUrl+path,{...options,headers});
+  const body=await response.text();
+  if(!token||state.session?.access_token!==token)throw new Error('Sesja zakończona.');
+  if(!response.ok){
+    let message='Błąd '+response.status;
+    try{message=JSON.parse(body).message||message}catch{}
+    if(response.status===401)logout('Sesja wygasła. Zaloguj się ponownie.');
+    throw new Error(message);
+  }
+  const data=body?JSON.parse(body):null;
+  if(write && !data?.length){
+    logout('Zmiana nie została zapisana. Sprawdź uprawnienia i zaloguj się ponownie.');
+    throw new Error('Nie zapisano zmiany.');
+  }
+  return data;
+}
 function toast(message){const el=$('#adminToast');el.textContent=message;el.classList.add('show');clearTimeout(window.adminToastTimer);window.adminToastTimer=setTimeout(()=>el.classList.remove('show'),2500)}
 function setLoginStatus(message){$('#loginStatus').textContent=message||''}
 
-function verifyAdmin(){
-  const expected=String(config.adminEmail||'biuroamberflo@gmail.com').trim().toLowerCase();
-  const actual=String(state.session?.user?.email||'').trim().toLowerCase();
-  if(!actual||actual!==expected)throw new Error('To konto nie ma uprawnień administratora.');
-}
-async function login(email,password){
-  setLoginStatus('Sprawdzanie e-maila i hasła…');
-  const response=await fetchWithTimeout(`${config.supabaseUrl}/auth/v1/token?grant_type=password`,{method:'POST',headers:{apikey:config.supabaseAnonKey,'Content-Type':'application/json'},body:JSON.stringify({email,password})});
-  const body=await response.json();if(!response.ok){const message=body.error_description||body.msg||'';if(/invalid login credentials/i.test(message))throw new Error('Nieprawidłowy e-mail lub hasło ustawione w Supabase.');if(/email not confirmed/i.test(message))throw new Error('Adres e-mail administratora nie został potwierdzony w Supabase.');throw new Error(message||'Nie udało się zalogować.');}
-  state.session=body;setLoginStatus('Sprawdzanie uprawnień administratora…');await verifyAdmin();sessionStorage.setItem('amberflo-admin-session',JSON.stringify(body));showDashboard();
-}
-function logout(){state.session=null;sessionStorage.removeItem('amberflo-admin-session');$('#adminView').hidden=true;$('#loginView').hidden=false;$('#loginForm').reset();setLoginStatus('')}
 async function showDashboard(){
   setLoginStatus('');$('#loginView').hidden=true;$('#adminView').hidden=false;$('#adminEmail').textContent=state.session.user.email;
   await Promise.all([loadProducts(),loadReviews()]);
@@ -96,7 +109,8 @@ function renderProducts(){
 async function loadReviews(){try{state.reviews=await api('/rest/v1/reviews?select=*&order=created_at.desc');renderReviews()}catch{state.reviews=[];renderReviews()}}
 
 function reviewImages(review){
-  return Array.isArray(review.images) ? review.images.filter(Boolean) : [];
+  const prefix=config.supabaseUrl+'/storage/v1/object/public/review-images/';
+  return Array.isArray(review.images)?review.images.filter(url=>typeof url==='string'&&url.startsWith(prefix)):[];
 }
 
 function reviewImageGrid(images){
@@ -166,12 +180,8 @@ document.addEventListener('click',async event=>{
   const deleteReview=event.target.closest('[data-delete-review]');if(deleteReview&&confirm('Usunąć opinię na stałe?')){const review=state.reviews.find(item=>String(item.id)===String(deleteReview.dataset.deleteReview));if(review)await deleteReviewImages(review);await api(`/rest/v1/reviews?id=eq.${deleteReview.dataset.deleteReview}`,{method:'DELETE'});await loadReviews();toast('Opinia usunięta.')}
 });
 
-$('#loginForm').addEventListener('submit',async event=>{event.preventDefault();const button=event.target.querySelector('button[type="submit"]');button.disabled=true;const data=new FormData(event.target);try{await login(data.get('email'),data.get('password'))}catch(error){state.session=null;setLoginStatus(error.message)}finally{button.disabled=false}});
-$('#logoutButton').onclick=logout;$('#addProduct').onclick=()=>fillForm();document.querySelectorAll('.close-editor').forEach(button=>button.onclick=()=>$('#productEditor').close());$('#productForm').addEventListener('submit',event=>{event.preventDefault();saveProduct(event.target)});
+$('#addProduct').onclick=()=>fillForm();document.querySelectorAll('.close-editor').forEach(button=>button.onclick=()=>$('#productEditor').close());$('#productForm').addEventListener('submit',event=>{event.preventDefault();saveProduct(event.target)});
 setupFulfilmentEditors();
 setupDescriptionEditors();
 
-(async function init(){
-  if(!config.supabaseUrl||!config.supabaseAnonKey){$('#setupWarning').hidden=false;$('#loginForm').querySelector('button').disabled=true;return}
-  try{const saved=JSON.parse(sessionStorage.getItem('amberflo-admin-session')||'null');if(saved?.access_token&&saved?.user){state.session=saved;await verifyAdmin();await showDashboard()}}catch{logout()}
-})();
+$('#loginForm').querySelector('button').disabled=true; // Odblokuje się po uruchomieniu modułu MFA.

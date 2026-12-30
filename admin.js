@@ -90,6 +90,7 @@ async function api(path,options={}){
     logout('Zmiana nie została zapisana. Sprawdź uprawnienia i zaloguj się ponownie.');
     throw new Error('Nie zapisano zmiany.');
   }
+  if(write)refreshSidebarCounts();
   return data;
 }
 function toast(message){const el=$('#adminToast');el.textContent=message;el.classList.add('show');clearTimeout(window.adminToastTimer);window.adminToastTimer=setTimeout(()=>el.classList.remove('show'),2500)}
@@ -97,16 +98,81 @@ function setLoginStatus(message){$('#loginStatus').textContent=message||''}
 
 async function showDashboard(){
   setLoginStatus('');$('#loginView').hidden=true;$('#adminView').hidden=false;$('#adminEmail').textContent=state.session.user.email;
-  await Promise.all([loadProducts(),loadReviews()]);
+  refreshSidebarCounts();
+  await loadProducts();
+}
+
+// Zapytania HEAD pobierają wyłącznie liczbę rekordów. Nie odświeżają sesji MFA.
+const sidebarCounts = [
+  ['productCount','products','Wszystkie produkty'],
+  ['reviewCount','reviews','Wszystkie opinie'],
+  ['shippingCount','shipping_methods','Metody dostawy'],
+  ['orderCount','orders','Wszystkie zamówienia'],
+  ['pendingReviews','reviews','Opinie do zatwierdzenia','status=eq.pending'],
+  ['newOrders','orders','Opłacone lub oczekujące na przelew tradycyjny','status=in.(paid,awaiting_transfer)']
+];
+
+function installSidebarCounts(){
+  for(const [totalId,newId] of [['reviewCount','pendingReviews'],['orderCount','newOrders']]){
+    const total=document.getElementById(totalId);
+    const group=document.createElement('span');
+    group.className='sidebar-counts';
+    const badge=document.createElement('b');
+    badge.id=newId;
+    badge.className='sidebar-new';
+    badge.hidden=true;
+    badge.setAttribute('aria-live','polite');
+    total.replaceWith(group);
+    group.append(total,badge);
+  }
+  setInterval(refreshSidebarCounts,30000);
+  document.addEventListener('visibilitychange',refreshSidebarCounts);
+  window.addEventListener('online',refreshSidebarCounts);
+}
+document.addEventListener('DOMContentLoaded',installSidebarCounts,{once:true});
+
+let countRequest=0;
+function refreshSidebarCounts(){
+  const session=state.session;
+  if(!session || document.hidden)return;
+  const request=++countRequest;
+  for(const [id,table,label,filter] of sidebarCounts){
+    const url=config.supabaseUrl+'/rest/v1/'+table+'?select=id'+(filter?'&'+filter:'');
+    const badge=document.getElementById(id);
+    fetchWithTimeout(url,{method:'HEAD',cache:'no-store',headers:{...authHeaders(false),Prefer:'count=exact'}})
+      .then(response=>{
+        if(request!==countRequest || session!==state.session)return;
+        const total=response.headers.get('content-range')?.split('/')[1];
+        if(!response.ok || !/^\d+$/.test(total))throw new Error('Brak liczby rekordów');
+        badge.hidden=!!filter && total==='0';
+        badge.classList.remove('count-stale');
+        if(badge.textContent!==total)badge.textContent=total;
+        badge.title=label+' · '+total;
+        badge.setAttribute('aria-label',badge.title);
+      })
+      .catch(()=>{
+        if(request!==countRequest || session!==state.session)return;
+        if(badge.textContent==='…' || !badge.textContent)badge.textContent='—';
+        badge.classList.add('count-stale');
+        badge.title=label+' · Nie udało się odświeżyć licznika';
+        badge.setAttribute('aria-label',badge.title);
+      });
+  }
 }
 
 async function loadProducts(){state.products=await api('/rest/v1/products?select=*&order=sort_order.asc');renderProducts()}
 function renderProducts(){
-  $('#productCount').textContent=state.products.length;
   $('#adminProducts').innerHTML=state.products.length?state.products.map(product=>`<article class="admin-product"><img src="${escapeHtml(product.main_image||product.gallery?.[0]||'LOGO.png')}" alt=""><div><h3>${escapeHtml(product.name_pl)} <span class="visibility ${product.active?'':'hidden'}">${product.active?'Widoczny':'Ukryty'}</span></h3><p>${escapeHtml(product.category)} · ${escapeHtml(product.height||'—')} · ${escapeHtml(product.pieces||'—')} bryłek</p><p class="admin-fulfilment">${escapeHtml(product.availability_pl||'Dostępny')} · ${escapeHtml(product.shipping_time_pl||'Wysyłka w 1–3 dni robocze')}</p><p class="admin-fulfilment">${product.show_price===false?'Cena ukryta':'Cena widoczna'} · ${product.purchasable===false?'Koszyk wyłączony':'Można kupić'} · ${product.show_fulfilment===false?'Dostępność ukryta':'Dostępność widoczna'}</p><strong>${Number(product.price).toLocaleString('pl-PL')} zł</strong></div><div class="product-actions"><button data-edit-product="${escapeHtml(product.id)}">Edytuj</button><button data-toggle-product="${escapeHtml(product.id)}">${product.active?'Ukryj':'Pokaż'}</button><button class="danger" data-delete-product="${escapeHtml(product.id)}">Usuń</button></div></article>`).join(''):'<div class="empty-admin">Nie ma jeszcze produktów. Dodaj pierwszy produkt.</div>';
 }
 
-async function loadReviews(){try{state.reviews=await api('/rest/v1/reviews?select=*&order=created_at.desc');renderReviews()}catch{state.reviews=[];renderReviews()}}
+async function loadReviews(){
+  try{
+    state.reviews=await api('/rest/v1/reviews?select=*&order=created_at.desc');
+    renderReviews();
+  }catch{
+    $('#adminReviews').textContent='Nie udało się wczytać opinii. Kliknij ponownie zakładkę Opinie.';
+  }
+}
 
 function reviewImages(review){
   const prefix=config.supabaseUrl+'/storage/v1/object/public/review-images/';
@@ -134,7 +200,6 @@ async function deleteReviewImages(review){
 }
 
 function renderReviews(){
-  const pending=state.reviews.filter(review=>review.status==='pending').length;$('#reviewCount').textContent=pending;
   $('#adminReviews').innerHTML=state.reviews.length?state.reviews.map(review=>`<article class="review-admin-card"><header><div><b>${escapeHtml(review.name)}</b> · ${'★'.repeat(Number(review.rating)||0)}</div><small>${new Date(review.created_at).toLocaleDateString('pl-PL')} · ${escapeHtml(review.status)}</small></header><p>${escapeHtml(review.content)}</p>${reviewImageGrid(reviewImages(review))}<footer>${review.status!=='approved'?`<button class="approve" data-review-status="approved" data-review-id="${review.id}">Zatwierdź</button>`:''}${review.status!=='rejected'?`<button class="reject" data-review-status="rejected" data-review-id="${review.id}">Odrzuć</button>`:''}<button data-delete-review="${review.id}">Usuń</button></footer></article>`).join(''):'<div class="empty-admin">Nie ma jeszcze opinii.</div>';
 }
 
